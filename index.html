@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Chat par numéro + envoi médias (exemple Firebase)</title>
+  <style>
+    :root{font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;}
+    body{margin:0;background:#f4f6fb;color:#111;display:flex;min-height:100vh}
+    .app{margin:auto;width:980px;max-width:96%;box-shadow:0 10px 30px rgba(20,30,60,0.08);border-radius:12px;overflow:hidden;background:#fff;display:grid;grid-template-columns:360px 1fr}
+    .sidebar{padding:18px;border-right:1px solid #eef2f7;background:#fafbfd}
+    h2{margin:0 0 12px 0;font-size:18px}
+    .field{margin-bottom:12px}
+    input,button,select,textarea{font:inherit}
+    input[type=text],input[type=tel],textarea{width:100%;padding:10px;border:1px solid #dfe7f2;border-radius:8px}
+    button{background:#2563eb;color:#fff;border:0;padding:10px 12px;border-radius:8px;cursor:pointer}
+    button.ghost{background:transparent;color:#2563eb;border:1px solid #d3e0ff}
+    .messages{padding:18px;display:flex;flex-direction:column;gap:12px;overflow:auto;height:72vh}
+    .msg{max-width:60%;padding:10px;border-radius:10px;background:#e6f0ff}
+    .mine{margin-left:auto;background:#d1fae5}
+    .media{max-width:320px;border-radius:8px}
+    .composer{display:flex;gap:8px;padding:12px;border-top:1px solid #eef2f7}
+    .composer input[type=file]{display:none}
+    .small{font-size:12px;color:#6b7280}
+    #recaptcha-container{display:none}
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="sidebar">
+      <h2>Connexion par numéro (tous pays)</h2>
+      <div class="field">
+        <label class="small">Entrez le numéro avec l'indicatif (ex: +2376XXXXXXXX)</label>
+        <input id="phoneNumber" type="tel" placeholder="+2376..." />
+      </div>
+      <div class="field" id="smsStep" style="display:none">
+        <label class="small">Code reçu par SMS</label>
+        <input id="smsCode" type="text" placeholder="123456" />
+      </div>
+      <div class="field">
+        <button id="sendSmsBtn">Recevoir le SMS / Envoyer code</button>
+        <button id="confirmCodeBtn" style="display:none" class="ghost">Confirmer le code</button>
+      </div>
+      <div class="field">
+        <div id="userInfo">Non connecté</div>
+      </div>
+      <hr />
+      <h2>Instructions rapides</h2>
+      <div class="small">
+        • Remplacez <code>firebaseConfig</code> par votre config (console Firebase).<br>
+        • Autorisez la méthode d'authentification Téléphone dans Firebase Auth.<br>
+        • Ajoutez vos domaines autorisés (localhost et le domaine de déploiement).<br>
+        • Phone auth web nécessite reCAPTCHA et HTTPS (ou localhost).
+      </div>
+      <div id="recaptcha-container"></div>
+    </div>
+
+    <div style="display:flex;flex-direction:column">
+      <div style="padding:12px 18px;border-bottom:1px solid #eef2f7;display:flex;align-items:center;justify-content:space-between">
+        <div>
+          <strong>Salon global</strong>
+          <div class="small">Envoyer texte, photo, vidéo ou vocal</div>
+        </div>
+        <div id="signOutWrap"></div>
+      </div>
+
+      <div class="messages" id="messages"></div>
+
+      <div class="composer">
+        <input id="textMsg" type="text" placeholder="Ecrire un message..." />
+        <label for="mediaFile" title="Envoyer image/video/audio" style="align-self:center;padding:6px;border:1px dashed #e6eefc;border-radius:8px;cursor:pointer">📎</label>
+        <input id="mediaFile" type="file" accept="image/*,video/*,audio/*" />
+        <button id="sendBtn">Envoyer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Firebase JS SDK (modular) -->
+  <script type="module">
+    // ---------- REMPLACEZ PAR VOTRE CONFIG FIREBASE ----------
+   const firebaseConfig = {
+  apiKey: "AIzaSyCenbJah95YRqXOQwgWfkIC1Jo6V2R-nZ0",
+  authDomain: "chatweb-24409.firebaseapp.com",
+  projectId: "chatweb-24409",
+  storageBucket: "chatweb-24409.firebasestorage.app",
+  messagingSenderId: "996353048299",
+  appId: "1:996353048299:web:4cc580327419d860a988ae",
+  measurementId: "G-LE488GWHQE"
+};
+
+    // ---------------------------------------------------------
+
+    import { initializeApp } from 'https://www.gstatic.com/firebasejs/9.22.1/firebase-app.js'
+    import { getAuth, RecaptchaVerifier, signInWithPhoneNumber, signOut as fbSignOut } from 'https://www.gstatic.com/firebasejs/9.22.1/firebase-auth.js'
+    import { getFirestore, collection, addDoc, serverTimestamp, onSnapshot, query, orderBy } from 'https://www.gstatic.com/firebasejs/9.22.1/firebase-firestore.js'
+    import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from 'https://www.gstatic.com/firebasejs/9.22.1/firebase-storage.js'
+
+    const app = initializeApp(firebaseConfig)
+    const auth = getAuth(app)
+    const db = getFirestore(app)
+    const storage = getStorage(app)
+
+    // UI elements
+    const phoneInput = document.getElementById('phoneNumber')
+    const smsCodeInput = document.getElementById('smsCode')
+    const sendSmsBtn = document.getElementById('sendSmsBtn')
+    const confirmCodeBtn = document.getElementById('confirmCodeBtn')
+    const smsStep = document.getElementById('smsStep')
+    const userInfo = document.getElementById('userInfo')
+    const signOutWrap = document.getElementById('signOutWrap')
+
+    const textMsg = document.getElementById('textMsg')
+    const mediaFile = document.getElementById('mediaFile')
+    const sendBtn = document.getElementById('sendBtn')
+    const messagesEl = document.getElementById('messages')
+
+    // reCAPTCHA verifier (invisible)
+    window.recaptchaVerifier = new RecaptchaVerifier('recaptcha-container', { size: 'invisible' }, auth)
+
+    let confirmationResult = null
+    sendSmsBtn.addEventListener('click', async ()=>{
+      const phone = phoneInput.value.trim()
+      if(!phone){alert('Entrez un numéro avec +indicatif');return}
+      try{
+        sendSmsBtn.disabled = true
+        confirmationResult = await signInWithPhoneNumber(auth, phone, window.recaptchaVerifier)
+        smsStep.style.display = 'block'
+        confirmCodeBtn.style.display = 'inline-block'
+        sendSmsBtn.textContent = 'SMS envoyé - entrer le code'
+      }catch(e){
+        console.error(e);alert('Erreur en envoyant le SMS: '+e.message)
+      }finally{sendSmsBtn.disabled=false}
+    })
+
+    confirmCodeBtn.addEventListener('click', async ()=>{
+      const code = smsCodeInput.value.trim()
+      if(!code || !confirmationResult){alert('Entrez le code reçu');return}
+      try{
+        const userCredential = await confirmationResult.confirm(code)
+        const user = userCredential.user
+        userInfo.textContent = 'Connecté: ' + (user.phoneNumber || user.uid)
+        renderSignOut()
+        // hide sms UI
+        smsStep.style.display = 'none'
+        confirmCodeBtn.style.display = 'none'
+        sendSmsBtn.textContent = 'Recevoir le SMS / Envoyer code'
+      }catch(e){console.error(e);alert('Code invalide: '+e.message)}
+    })
+
+    function renderSignOut(){
+      signOutWrap.innerHTML = ''
+      const btn = document.createElement('button')
+      btn.textContent = 'Se déconnecter'
+      btn.className = 'ghost'
+      btn.addEventListener('click', async ()=>{
+        await fbSignOut(auth)
+        userInfo.textContent = 'Non connecté'
+        signOutWrap.innerHTML = ''
+      })
+      signOutWrap.appendChild(btn)
+    }
+
+    // Envoi des messages
+    sendBtn.addEventListener('click', async ()=>{
+      const text = textMsg.value.trim()
+      const file = mediaFile.files[0]
+      const user = auth.currentUser
+     if (!user) {
+    alert('Connectez-vous d\'abord');
+    return;
+}
+
+      
+      try{
+        let media = null
+        let type = 'text'
+        if(file){
+          type = file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : 'audio'
+          const storagePath = `media/${user.uid}_${Date.now()}_${file.name}`
+          const ref = storageRef(storage, storagePath)
+          await uploadBytes(ref, file)
+          media = await getDownloadURL(ref)
+        } else if(text.length===0){alert('Message vide');return}
+
+        await addDoc(collection(db,'messages'),{
+          from: user.phoneNumber || user.uid,
+          text: text || null,
+          mediaUrl: media || null,
+          mediaType: type,
+          createdAt: serverTimestamp()
+        })
+        textMsg.value = ''
+        mediaFile.value = ''
+      }catch(e){console.error(e);alert('Erreur en envoyant: '+e.message)}
+    })
+
+    // Ecouter les messages (salon global)
+    const q = query(collection(db,'messages'), orderBy('createdAt'))
+    onSnapshot(q, snap => {
+      messagesEl.innerHTML = ''
+      snap.forEach(doc => {
+        const m = doc.data()
+        const el = document.createElement('div')
+        el.className = 'msg'
+        // mark messages from me
+        if(auth.currentUser && m.from === (auth.currentUser.phoneNumber || auth.currentUser.uid)) el.classList.add('mine')
+        if(m.text) { const p = document.createElement('div'); p.textContent = m.text; el.appendChild(p) }
+        if(m.mediaUrl){
+          if(m.mediaType === 'image'){
+            const img = document.createElement('img'); img.src = m.mediaUrl; img.className='media'; el.appendChild(img)
+          }else if(m.mediaType === 'video'){
+            const v = document.createElement('video'); v.src = m.mediaUrl; v.controls=true; v.className='media'; el.appendChild(v)
+          }else if(m.mediaType === 'audio'){
+            const a = document.createElement('audio'); a.src = m.mediaUrl; a.controls=true; el.appendChild(a)
+          }
+        }
+        const meta = document.createElement('div'); meta.className='small'; meta.style.marginTop='6px'; meta.textContent = m.from || 'anonyme'
+        el.appendChild(meta)
+        messagesEl.appendChild(el)
+      })
+      messagesEl.scrollTop = messagesEl.scrollHeight
+    })
+
+  </script>
+</body>
+</html>
